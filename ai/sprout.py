@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from typing import Dict, List, Tuple, Optional
 import argparse
+import enum
 import ast
 import copy
 import fcntl
@@ -46,6 +47,11 @@ DEBUG = False
 
 # Bitset flags for create_or_edit()
 SNAP_CHECK_PARAMS = 0x1  # skip snapshot if head params match parent params
+
+class RootParams(enum.Enum):
+    PLACEHOLDER      = "off"              # show "[all params]" (default)
+    ALL              = "all"              # show every param literally
+    DIFF_TO_DEFAULTS = "diff-to-defaults" # show params that differ from argparse defaults
 
 ## Once Sprout is used for the first time, Borg complains with the
 ## following: "Warning: Attempting to access a previously unknown
@@ -1693,7 +1699,7 @@ def _run_label(rid, headnames, colored=False):
 
 
 def _graph_node_lines(rid, runs, run_to_heads, slots, node_col, args, has_children=True,
-                      params_diff=None, defaults=None):
+                      params_diff=None, defaults=None, root_params=RootParams.PLACEHOLDER):
     """Return list of lines for this node (first line = node, rest = param diffs)."""
     r = runs[rid]
     parent_r = runs.get(r["parent"]) if r.get("parent") else None
@@ -1715,7 +1721,21 @@ def _graph_node_lines(rid, runs, run_to_heads, slots, node_col, args, has_childr
     else:
         diffs = []
         if parent_r is None:
-            diffs = ["[all params]"]
+            if root_params is RootParams.PLACEHOLDER:
+                diffs = ["[all params]"]
+            else:
+                for k, v in (r.get("params") or {}).items():
+                    if params_diff is not None:
+                        lines = params_diff(k, None, v)
+                        if lines is not None:
+                            diffs.extend(_trunc(l) for l in lines)
+                            continue
+                    if root_params is RootParams.DIFF_TO_DEFAULTS:
+                        if defaults is not None and str(v) == str(defaults.get(k)):
+                            continue
+                    diffs.append(_trunc(f"⇾ {k}: {v}"))
+                if not diffs:
+                    diffs = ["Δ ∅"]
         else:
             parent_params = parent_r.get("params") or {}
             for k, v in (r.get("params") or {}).items():
@@ -1767,7 +1787,10 @@ def _build_defaults(params_parser):
             for k, v in extract_arg_defs(params_parser).items()
             if v['default'] is not None and not v['default_changes_behavior']}
 
-def cli_tree(args, sprout: Sprout, params_diff=None, params_parser=None) -> int:
+def cli_tree(args, sprout: Sprout, params_diff=None, params_parser=None,
+             root_params=RootParams.PLACEHOLDER) -> int:
+    if getattr(args, 'root_params', None) is not None:
+        root_params = RootParams(args.root_params)
     defaults = _build_defaults(params_parser)
     try:
         runs, heads, tree = sprout.get_tree(group=args.group)
@@ -1821,7 +1844,8 @@ def cli_tree(args, sprout: Sprout, params_diff=None, params_parser=None) -> int:
                 for line in _graph_node_lines(rid, runs, run_to_heads, slots, col, args,
                                               has_children=bool(children),
                                               params_diff=params_diff,
-                                              defaults=defaults):
+                                              defaults=defaults,
+                                              root_params=root_params):
                     print(line)
 
                 if not children:
@@ -2167,6 +2191,9 @@ def build_parser(prog, suppress_working_dir=False, add_help=True):
     pt = sub.add_parser("tree", help="Show tree of runs (heads marked green)")
     pt.add_argument("--group", help="Filter by group")
     pt.add_argument("--verbose", action="store_true", help="Show full params and timestamps")
+    pt.add_argument("--root-params", dest="root_params",
+                    choices=[m.value for m in RootParams], default=None,
+                    help="Root-run param display: placeholder (default), all, diff-to-defaults")
 
     # log (history)
     pl = sub.add_parser("log", help="Show ancestry/diffs (history) for run or head")
@@ -2202,7 +2229,7 @@ def build_parser(prog, suppress_working_dir=False, add_help=True):
 
 def main(argv=None, default_parser: Optional[argparse.ArgumentParser] = None,
          params_diff=None, skip_params=None, params_overrides_fn=None,
-         params_parser=None) -> int:
+         params_parser=None, root_params=RootParams.PLACEHOLDER) -> int:
     parser = build_parser("sprout")
     args = parser.parse_args(argv)
 
@@ -2239,7 +2266,8 @@ def main(argv=None, default_parser: Optional[argparse.ArgumentParser] = None,
         elif args.cmd == "rename":
             ret = cli_rename(args, sprout)
         elif args.cmd == "tree":
-            ret = cli_tree(args, sprout, params_diff=params_diff, params_parser=params_parser)
+            ret = cli_tree(args, sprout, params_diff=params_diff, params_parser=params_parser,
+                           root_params=root_params)
         elif args.cmd == "log":
             ret = cli_log(args, sprout, default_parser=default_parser,
                           params_parser=params_parser)
@@ -3314,4 +3342,4 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "test":
         unittest.main(argv=sys.argv[:1] + sys.argv[2:])
     else:
-        sys.exit(main())
+        sys.exit(main(root_params=RootParams.DIFF_TO_DEFAULTS))
