@@ -1,3 +1,5 @@
+# Imitation learning adapted from BabyAI (https://github.com/mila-iqia/babyai),
+# BSD 3-Clause License, see rl/LICENSE.babyai.
 import datetime
 import numpy as np
 import os
